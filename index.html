@@ -1,0 +1,773 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Voice ATM for visually impaired</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            font-family: 'Arial', sans-serif;
+        }
+        body {
+            background: #0a2f44;
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            margin: 0;
+            padding: 16px;
+        }
+        .atm-container {
+            max-width: 700px;
+            width: 100%;
+            background: #1e4a6d;
+            border-radius: 32px;
+            padding: 24px;
+            box-shadow: 0 20px 30px rgba(0,0,0,0.5);
+            border: 4px solid #9fbbcc;
+        }
+        .screen {
+            background: #cfe2f0;
+            border-radius: 24px;
+            padding: 24px;
+            margin-bottom: 24px;
+            border: 3px inset #6f8fa0;
+            min-height: 200px;
+            display: flex;
+            flex-direction: column;
+        }
+        .status-panel {
+            background: #002b36;
+            color: #2aa198;
+            font-family: 'Courier New', monospace;
+            padding: 16px;
+            border-radius: 16px;
+            margin-bottom: 16px;
+            font-size: 1.2rem;
+            font-weight: bold;
+            word-break: break-word;
+            border: 2px solid #657b83;
+        }
+        .balances {
+            background: #073642;
+            color: #b58900;
+            padding: 12px;
+            border-radius: 12px;
+            display: flex;
+            justify-content: space-around;
+            font-size: 1.4rem;
+            font-weight: bold;
+            margin-bottom: 16px;
+            border: 2px solid #cb4b16;
+        }
+        .fallback-controls {
+            background: #2d5e7a;
+            border-radius: 32px;
+            padding: 20px;
+            border: 3px ridge #b3c9d6;
+        }
+        .button-grid {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 12px;
+            justify-content: center;
+            margin-top: 16px;
+        }
+        .atm-btn {
+            min-width: 100px;
+            height: 70px;
+            background: #ffb347;
+            border: none;
+            border-radius: 60px;
+            font-size: 1.8rem;
+            font-weight: bold;
+            color: #1e2b36;
+            box-shadow: 0 8px 0 #a05c15;
+            cursor: pointer;
+            transition: 0.1s ease;
+            flex: 1 0 auto;
+            max-width: 130px;
+            border: 2px solid #ffe484;
+        }
+        .atm-btn:active {
+            transform: translateY(6px);
+            box-shadow: 0 2px 0 #a05c15;
+        }
+        .atm-btn.special {
+            background: #6bc9ff;
+            box-shadow: 0 8px 0 #2a6f9a;
+        }
+        .atm-btn.wide {
+            flex: 1 0 160px;
+            max-width: 200px;
+        }
+        .number-pad {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            justify-content: center;
+            margin: 10px 0;
+        }
+        .number-btn {
+            width: 70px;
+            height: 70px;
+            background: #d3d3d3;
+            border-radius: 50px;
+            font-size: 2rem;
+            font-weight: bold;
+            border: 3px solid #555;
+            box-shadow: 0 5px 0 #777;
+            cursor: pointer;
+        }
+        .number-btn:active {
+            transform: translateY(4px);
+            box-shadow: 0 1px 0 #777;
+        }
+        .status-text {
+            font-size: 1.3rem;
+            margin: 10px 0;
+            color: #03161f;
+            font-weight: bold;
+        }
+        .debug-hint {
+            color: #f0f0f0;
+            margin-top: 12px;
+            font-size: 1rem;
+            text-align: center;
+            background: #103040;
+            padding: 8px;
+            border-radius: 20px;
+        }
+        /* high contrast focus */
+        .atm-btn:focus, .number-btn:focus {
+            outline: 4px solid yellow;
+        }
+    </style>
+</head>
+<body>
+    <div class="atm-container">
+        <div class="screen">
+            <div class="status-panel" id="statusPanel">🔊 Welcome. Please say or press "start voice" to begin.</div>
+            <div class="balances" id="balancesDisplay">checking: $1000 | savings: $5000</div>
+            <div class="status-text" id="visualHint">(visual hint: use voice or fallback buttons)</div>
+        </div>
+
+        <div class="fallback-controls">
+            <!-- dynamic buttons will be injected here based on state -->
+            <div id="dynamicButtons" class="button-grid">
+                <!-- filled by js -->
+            </div>
+            <!-- static master controls -->
+            <div style="display: flex; gap: 10px; margin-top: 20px; flex-wrap: wrap; justify-content: center;">
+                <button class="atm-btn special" id="startVoiceBtn">🎤 START VOICE</button>
+                <button class="atm-btn" id="cancelBtn">⏪ CANCEL</button>
+                <button class="atm-btn" id="repeatBtn">🔁 REPEAT</button>
+                <button class="atm-btn" id="resetBtn">🔄 RESET</button>
+            </div>
+        </div>
+        <div class="debug-hint">👆 Large buttons for testing. Voice commands: "check balance", "withdraw", "deposit", "transfer", "receipt", "checking", "savings", numbers...</div>
+    </div>
+
+    <script>
+        (function() {
+            // -------------------- ATM state & data --------------------
+            const accounts = {
+                checking: 1000,
+                savings: 5000
+            };
+            const VALID_PIN = "1234";   // 4-digit PIN
+
+            // State machine
+            const STATE = {
+                AUTH: 'AUTH',
+                MAIN_MENU: 'MAIN_MENU',
+                BALANCE: 'BALANCE',
+                WITHDRAW_ACCOUNT: 'WITHDRAW_ACCOUNT',
+                WITHDRAW_AMOUNT: 'WITHDRAW_AMOUNT',
+                WITHDRAW_CONFIRM: 'WITHDRAW_CONFIRM',
+                DEPOSIT_ACCOUNT: 'DEPOSIT_ACCOUNT',
+                DEPOSIT_AMOUNT: 'DEPOSIT_AMOUNT',
+                DEPOSIT_CONFIRM: 'DEPOSIT_CONFIRM',
+                TRANSFER_FROM: 'TRANSFER_FROM',
+                TRANSFER_TO: 'TRANSFER_TO',
+                TRANSFER_AMOUNT: 'TRANSFER_AMOUNT',
+                TRANSFER_CONFIRM: 'TRANSFER_CONFIRM',
+                RECEIPT: 'RECEIPT'
+            };
+
+            let currentState = STATE.AUTH;
+            let context = {
+                fromAccount: null,
+                toAccount: null,
+                amount: null
+            };
+
+            // Authentication flag
+            let authenticated = false;
+
+            // UI elements
+            const statusPanel = document.getElementById('statusPanel');
+            const balancesDisplay = document.getElementById('balancesDisplay');
+            const visualHint = document.getElementById('visualHint');
+            const dynamicDiv = document.getElementById('dynamicButtons');
+
+            // Voice synthesis & recognition
+            const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+            const synth = window.speechSynthesis;
+            let recognition = null;
+            if (SpeechRecognition) {
+                recognition = new SpeechRecognition();
+                recognition.continuous = false;
+                recognition.interimResults = false;
+                recognition.lang = 'en-US';
+            } else {
+                statusPanel.innerText = '⚠️ Web Speech API not supported. Please use fallback buttons.';
+            }
+
+            let isListening = false;
+            let currentUtterance = null;
+
+            // Helper: speak text, then optionally start listening
+            function speak(text, listenAfter = true, keepState = true) {
+                return new Promise((resolve) => {
+                    if (!synth) {
+                        console.warn('Speech synthesis not supported');
+                        if (listenAfter) startListening();
+                        resolve();
+                        return;
+                    }
+                    // cancel any ongoing speech
+                    if (currentUtterance) {
+                        synth.cancel();
+                    }
+                    const utterance = new SpeechSynthesisUtterance(text);
+                    currentUtterance = utterance;
+                    utterance.rate = 0.95;
+                    utterance.pitch = 1.1;
+                    utterance.volume = 1;
+                    utterance.onend = () => {
+                        currentUtterance = null;
+                        if (listenAfter) startListening();
+                        resolve();
+                    };
+                    utterance.onerror = (ev) => {
+                        console.warn('Speech error', ev);
+                        currentUtterance = null;
+                        if (listenAfter) startListening();
+                        resolve();
+                    };
+                    synth.speak(utterance);
+                    // update status panel
+                    statusPanel.innerText = '🔊 ' + text;
+                });
+            }
+
+            // start listening based on current state
+            function startListening() {
+                if (!recognition) {
+                    statusPanel.innerText = '❌ Voice recognition unavailable. Use buttons.';
+                    return;
+                }
+                if (isListening) {
+                    try { recognition.abort(); } catch (e) {}
+                }
+                recognition.onresult = (event) => {
+                    const transcript = event.results[0][0].transcript.trim().toLowerCase();
+                    statusPanel.innerText = '🗣️ You said: ' + transcript;
+                    console.log('Recognized:', transcript);
+                    stopListening();
+                    handleCommand(transcript);
+                };
+                recognition.onerror = (event) => {
+                    console.warn('Recognition error', event.error);
+                    stopListening();
+                    speak('Sorry, I did not catch that. Please try again.', true);
+                };
+                recognition.onend = () => {
+                    isListening = false;
+                };
+                try {
+                    recognition.start();
+                    isListening = true;
+                    statusPanel.innerText += ' (listening...)';
+                } catch (e) {
+                    console.warn('Start failed', e);
+                }
+            }
+
+            function stopListening() {
+                if (recognition && isListening) {
+                    try {
+                        recognition.stop();
+                    } catch (e) {}
+                    isListening = false;
+                }
+            }
+
+            // -------------------- command parser --------------------
+            function parseAccount(word) {
+                const w = word.toLowerCase();
+                if (w.includes('check')) return 'checking';
+                if (w.includes('sav')) return 'savings';
+                return null;
+            }
+
+            // very basic number parser from words (simplified, supports up to hundreds)
+            function parseAmountFromTranscript(transcript) {
+                // first try to extract digits like 100, 50, etc.
+                const digitMatch = transcript.match(/\b\d{1,5}\b/);
+                if (digitMatch) return parseInt(digitMatch[0], 10);
+
+                // crude word-to-number (only simple cases)
+                const words = transcript.split(' ');
+                const numWords = {
+                    'zero':0,'one':1,'two':2,'three':3,'four':4,'five':5,'six':6,'seven':7,'eight':8,'nine':9,
+                    'ten':10,'eleven':11,'twelve':12,'thirteen':13,'fourteen':14,'fifteen':15,'sixteen':16,
+                    'seventeen':17,'eighteen':18,'nineteen':19,'twenty':20,'thirty':30,'forty':40,'fifty':50,
+                    'sixty':60,'seventy':70,'eighty':80,'ninety':90,'hundred':100
+                };
+                let total = 0;
+                let current = 0;
+                for (let w of words) {
+                    w = w.replace(/[^a-z]/g,'');
+                    if (numWords[w] !== undefined) {
+                        let val = numWords[w];
+                        if (val === 100) {
+                            if (current === 0) current = 1;
+                            current *= val;
+                        } else {
+                            if (val >= 100) {
+                                current *= val;
+                            } else {
+                                current += val;
+                            }
+                        }
+                    } else if (w.match(/\d+/)) {
+                        current += parseInt(w,10);
+                    }
+                }
+                total = current;
+                return total > 0 ? total : NaN;
+            }
+
+            function parseYesNo(word) {
+                const w = word.toLowerCase();
+                if (w.includes('yes') || w.includes('confirm') || w.includes('ok') || w.includes('yeah')) return 'yes';
+                if (w.includes('no') || w.includes('cancel') || w.includes('stop') || w.includes('abort')) return 'no';
+                return null;
+            }
+
+            // -------------------- core command handler --------------------
+            function handleCommand(transcript) {
+                // global cancel / main menu
+                if (transcript.includes('cancel') || transcript.includes('main menu') || transcript.includes('go back')) {
+                    if (currentState !== STATE.AUTH && currentState !== STATE.MAIN_MENU) {
+                        goToMainMenu();
+                        return;
+                    } else if (currentState === STATE.AUTH) {
+                        // restart auth
+                        setState(STATE.AUTH);
+                        return;
+                    }
+                }
+
+                switch (currentState) {
+                    case STATE.AUTH:
+                        handleAuth(transcript);
+                        break;
+                    case STATE.MAIN_MENU:
+                        handleMainMenu(transcript);
+                        break;
+                    case STATE.BALANCE:
+                        // just wait for any input to go back
+                        speak('Returning to main menu.');
+                        goToMainMenu();
+                        break;
+                    case STATE.WITHDRAW_ACCOUNT:
+                        handleWithdrawAccount(transcript);
+                        break;
+                    case STATE.WITHDRAW_AMOUNT:
+                        handleWithdrawAmount(transcript);
+                        break;
+                    case STATE.WITHDRAW_CONFIRM:
+                        handleWithdrawConfirm(transcript);
+                        break;
+                    case STATE.DEPOSIT_ACCOUNT:
+                        handleDepositAccount(transcript);
+                        break;
+                    case STATE.DEPOSIT_AMOUNT:
+                        handleDepositAmount(transcript);
+                        break;
+                    case STATE.DEPOSIT_CONFIRM:
+                        handleDepositConfirm(transcript);
+                        break;
+                    case STATE.TRANSFER_FROM:
+                        handleTransferFrom(transcript);
+                        break;
+                    case STATE.TRANSFER_TO:
+                        handleTransferTo(transcript);
+                        break;
+                    case STATE.TRANSFER_AMOUNT:
+                        handleTransferAmount(transcript);
+                        break;
+                    case STATE.TRANSFER_CONFIRM:
+                        handleTransferConfirm(transcript);
+                        break;
+                    case STATE.RECEIPT:
+                        speak('Printing receipt. Thank you.', true);
+                        goToMainMenu();
+                        break;
+                    default:
+                        speak('Sorry, I did not understand. Returning to main menu.');
+                        goToMainMenu();
+                }
+            }
+
+            // ----- specific handlers -----
+            function handleAuth(transcript) {
+                // extract digits
+                const digits = transcript.replace(/\D/g, '');
+                if (digits.length === 4 && digits === VALID_PIN) {
+                    authenticated = true;
+                    speak('PIN correct. Welcome to Voice ATM.');
+                    goToMainMenu();
+                } else {
+                    speak('Invalid PIN. Please say the 4 digits of your PIN, or press cancel.');
+                }
+            }
+
+            function handleMainMenu(transcript) {
+                const t = transcript.toLowerCase();
+                if (t.includes('balance') || t.includes('check')) {
+                    showBalance();
+                } else if (t.includes('withdraw')) {
+                    setState(STATE.WITHDRAW_ACCOUNT);
+                } else if (t.includes('deposit')) {
+                    setState(STATE.DEPOSIT_ACCOUNT);
+                } else if (t.includes('transfer')) {
+                    setState(STATE.TRANSFER_FROM);
+                } else if (t.includes('receipt') || t.includes('print')) {
+                    setState(STATE.RECEIPT);
+                } else {
+                    speak('Please say: check balance, withdraw, deposit, transfer, or print receipt.');
+                }
+            }
+
+            function showBalance() {
+                const msg = `Your checking account balance is ${accounts.checking} dollars. Savings balance is ${accounts.savings} dollars.`;
+                setState(STATE.BALANCE, { prompt: msg });
+            }
+
+            function handleWithdrawAccount(transcript) {
+                const acc = parseAccount(transcript);
+                if (acc) {
+                    context.fromAccount = acc;
+                    setState(STATE.WITHDRAW_AMOUNT);
+                } else {
+                    speak('Please say checking or savings.');
+                }
+            }
+
+            function handleWithdrawAmount(transcript) {
+                const amount = parseAmountFromTranscript(transcript);
+                if (!isNaN(amount) && amount > 0) {
+                    if (accounts[context.fromAccount] >= amount) {
+                        context.amount = amount;
+                        setState(STATE.WITHDRAW_CONFIRM, { prompt: `Withdraw ${amount} dollars from ${context.fromAccount}. Say confirm or cancel.` });
+                    } else {
+                        speak(`Insufficient balance in ${context.fromAccount}. You have ${accounts[context.fromAccount]} dollars. Try a smaller amount.`);
+                    }
+                } else {
+                    speak('Please say a valid amount, like 50 or one hundred.');
+                }
+            }
+
+            function handleWithdrawConfirm(transcript) {
+                const ans = parseYesNo(transcript);
+                if (ans === 'yes') {
+                    accounts[context.fromAccount] -= context.amount;
+                    updateBalances();
+                    speak(`Withdrawal successful. Your new ${context.fromAccount} balance is ${accounts[context.fromAccount]} dollars.`);
+                    goToMainMenu();
+                } else if (ans === 'no') {
+                    speak('Withdrawal cancelled.');
+                    goToMainMenu();
+                } else {
+                    speak('Please say confirm or cancel.');
+                }
+            }
+
+            function handleDepositAccount(transcript) {
+                const acc = parseAccount(transcript);
+                if (acc) {
+                    context.toAccount = acc; // reuse toAccount as deposit target
+                    setState(STATE.DEPOSIT_AMOUNT);
+                } else {
+                    speak('Please say checking or savings.');
+                }
+            }
+
+            function handleDepositAmount(transcript) {
+                const amount = parseAmountFromTranscript(transcript);
+                if (!isNaN(amount) && amount > 0) {
+                    context.amount = amount;
+                    setState(STATE.DEPOSIT_CONFIRM, { prompt: `Deposit ${amount} dollars into ${context.toAccount}. Say confirm or cancel.` });
+                } else {
+                    speak('Please say a valid amount.');
+                }
+            }
+
+            function handleDepositConfirm(transcript) {
+                const ans = parseYesNo(transcript);
+                if (ans === 'yes') {
+                    accounts[context.toAccount] += context.amount;
+                    updateBalances();
+                    speak(`Deposit successful. ${context.toAccount} balance is ${accounts[context.toAccount]} dollars.`);
+                    goToMainMenu();
+                } else if (ans === 'no') {
+                    speak('Deposit cancelled.');
+                    goToMainMenu();
+                } else {
+                    speak('Please say confirm or cancel.');
+                }
+            }
+
+            function handleTransferFrom(transcript) {
+                const acc = parseAccount(transcript);
+                if (acc) {
+                    context.fromAccount = acc;
+                    setState(STATE.TRANSFER_TO);
+                } else {
+                    speak('Please say the account to transfer from: checking or savings.');
+                }
+            }
+
+            function handleTransferTo(transcript) {
+                const acc = parseAccount(transcript);
+                if (acc && acc !== context.fromAccount) {
+                    context.toAccount = acc;
+                    setState(STATE.TRANSFER_AMOUNT);
+                } else if (acc === context.fromAccount) {
+                    speak('From and to accounts must be different. Please choose a different account.');
+                } else {
+                    speak('Please say the account to transfer to: checking or savings.');
+                }
+            }
+
+            function handleTransferAmount(transcript) {
+                const amount = parseAmountFromTranscript(transcript);
+                if (!isNaN(amount) && amount > 0) {
+                    if (accounts[context.fromAccount] >= amount) {
+                        context.amount = amount;
+                        setState(STATE.TRANSFER_CONFIRM, { prompt: `Transfer ${amount} dollars from ${context.fromAccount} to ${context.toAccount}. Say confirm or cancel.` });
+                    } else {
+                        speak(`Insufficient balance in ${context.fromAccount}. You have ${accounts[context.fromAccount]} dollars.`);
+                    }
+                } else {
+                    speak('Please say a valid amount.');
+                }
+            }
+
+            function handleTransferConfirm(transcript) {
+                const ans = parseYesNo(transcript);
+                if (ans === 'yes') {
+                    accounts[context.fromAccount] -= context.amount;
+                    accounts[context.toAccount] += context.amount;
+                    updateBalances();
+                    speak(`Transfer successful. ${context.fromAccount} now has ${accounts[context.fromAccount]} dollars. ${context.toAccount} has ${accounts[context.toAccount]} dollars.`);
+                    goToMainMenu();
+                } else if (ans === 'no') {
+                    speak('Transfer cancelled.');
+                    goToMainMenu();
+                } else {
+                    speak('Please say confirm or cancel.');
+                }
+            }
+
+            // -------------------- state management --------------------
+            function setState(newState, options = {}) {
+                stopListening();
+                currentState = newState;
+                context.amount = null; // clear sensitive per transaction (but keep accounts)
+                // if options contain prompt, speak it
+                let prompt = '';
+                switch (newState) {
+                    case STATE.AUTH:
+                        prompt = 'Please say your 4 digit PIN.';
+                        break;
+                    case STATE.MAIN_MENU:
+                        prompt = 'Main menu. You can say: check balance, withdraw, deposit, transfer, or print receipt.';
+                        break;
+                    case STATE.BALANCE:
+                        prompt = options.prompt || `Checking: ${accounts.checking}, Savings: ${accounts.savings}. Say anything to return to menu.`;
+                        break;
+                    case STATE.WITHDRAW_ACCOUNT:
+                        prompt = 'Which account? Say checking or savings.';
+                        break;
+                    case STATE.WITHDRAW_AMOUNT:
+                        prompt = `How much would you like to withdraw from ${context.fromAccount}?`;
+                        break;
+                    case STATE.WITHDRAW_CONFIRM:
+                        prompt = options.prompt || `Confirm withdrawal?`;
+                        break;
+                    case STATE.DEPOSIT_ACCOUNT:
+                        prompt = 'Which account for deposit? Checking or savings.';
+                        break;
+                    case STATE.DEPOSIT_AMOUNT:
+                        prompt = `How much to deposit into ${context.toAccount}?`;
+                        break;
+                    case STATE.DEPOSIT_CONFIRM:
+                        prompt = options.prompt || `Confirm deposit?`;
+                        break;
+                    case STATE.TRANSFER_FROM:
+                        prompt = 'Which account to transfer from? Checking or savings.';
+                        break;
+                    case STATE.TRANSFER_TO:
+                        prompt = `Which account to transfer to? (must be different from ${context.fromAccount})`;
+                        break;
+                    case STATE.TRANSFER_AMOUNT:
+                        prompt = `How much to transfer from ${context.fromAccount} to ${context.toAccount}?`;
+                        break;
+                    case STATE.TRANSFER_CONFIRM:
+                        prompt = options.prompt || `Confirm transfer?`;
+                        break;
+                    case STATE.RECEIPT:
+                        prompt = 'Printing receipt. Please take it below. Thank you.';
+                        break;
+                    default:
+                        prompt = 'ATM ready.';
+                }
+                updateFallbackButtons();
+                updateBalances();
+                speak(prompt, true);
+            }
+
+            function goToMainMenu() {
+                context = { fromAccount: null, toAccount: null, amount: null };
+                setState(STATE.MAIN_MENU);
+            }
+
+            function updateBalances() {
+                balancesDisplay.innerText = `checking: $${accounts.checking} | savings: $${accounts.savings}`;
+            }
+
+            // -------------------- fallback dynamic buttons --------------------
+            function updateFallbackButtons() {
+                let html = '';
+                if (currentState === STATE.AUTH) {
+                    // number pad
+                    for (let i = 0; i <= 9; i++) {
+                        html += `<button class="number-btn" data-digit="${i}">${i}</button>`;
+                    }
+                    html += `<button class="number-btn wide" data-cmd="clear">CLEAR</button>`;
+                    html += `<button class="number-btn wide" data-cmd="enter">ENTER</button>`;
+                } else if (currentState === STATE.MAIN_MENU) {
+                    const mainActions = ['Check balance', 'Withdraw', 'Deposit', 'Transfer', 'Print receipt'];
+                    mainActions.forEach(cmd => {
+                        html += `<button class="atm-btn wide" data-cmd="${cmd.toLowerCase()}">${cmd}</button>`;
+                    });
+                } else if (currentState === STATE.BALANCE) {
+                    html += `<button class="atm-btn wide" data-cmd="back">⬅️ Back to menu</button>`;
+                } else if ([STATE.WITHDRAW_ACCOUNT, STATE.DEPOSIT_ACCOUNT, STATE.TRANSFER_FROM, STATE.TRANSFER_TO].includes(currentState)) {
+                    html += `<button class="atm-btn" data-cmd="checking">CHECKING</button>`;
+                    html += `<button class="atm-btn" data-cmd="savings">SAVINGS</button>`;
+                } else if ([STATE.WITHDRAW_AMOUNT, STATE.DEPOSIT_AMOUNT, STATE.TRANSFER_AMOUNT].includes(currentState)) {
+                    [10,20,50,100,200].forEach(amt => {
+                        html += `<button class="atm-btn" data-cmd="${amt}">$${amt}</button>`;
+                    });
+                    html += `<button class="atm-btn wide" data-cmd="custom">CUSTOM</button>`;
+                } else if ([STATE.WITHDRAW_CONFIRM, STATE.DEPOSIT_CONFIRM, STATE.TRANSFER_CONFIRM].includes(currentState)) {
+                    html += `<button class="atm-btn" data-cmd="confirm">✅ CONFIRM</button>`;
+                    html += `<button class="atm-btn" data-cmd="cancel">❌ CANCEL</button>`;
+                } else if (currentState === STATE.RECEIPT) {
+                    html += `<button class="atm-btn wide" data-cmd="back">⬅️ Back to menu</button>`;
+                }
+
+                // always add cancel/repeat are static, but we add a dynamic "menu" button
+                html += `<button class="atm-btn special" data-cmd="menu">🏠 MAIN MENU</button>`;
+                dynamicDiv.innerHTML = html;
+
+                // attach listeners to dynamic buttons
+                document.querySelectorAll('#dynamicButtons button').forEach(btn => {
+                    btn.addEventListener('click', (e) => {
+                        const digit = e.target.dataset.digit;
+                        const cmd = e.target.dataset.cmd;
+                        if (digit !== undefined) {
+                            handleFallbackDigit(digit);
+                        } else if (cmd) {
+                            handleFallbackCommand(cmd);
+                        }
+                    });
+                });
+            }
+
+            // fallback handlers
+            let pinBuffer = '';
+            function handleFallbackDigit(d) {
+                if (currentState === STATE.AUTH) {
+                    pinBuffer += d;
+                    statusPanel.innerText = `PIN entered: ${'*'.repeat(pinBuffer.length)}`;
+                } else {
+                    // treat as number input for amount? we can handle via command with same digit string
+                    handleFallbackCommand(d);
+                }
+            }
+
+            function handleFallbackCommand(cmd) {
+                if (cmd === 'clear') {
+                    pinBuffer = '';
+                    statusPanel.innerText = 'PIN cleared';
+                    speak('PIN cleared', true);
+                } else if (cmd === 'enter') {
+                    if (pinBuffer.length === 4) {
+                        handleCommand(pinBuffer);
+                    } else {
+                        speak('PIN must be 4 digits', true);
+                    }
+                    pinBuffer = '';
+                } else if (cmd === 'menu' || cmd === 'back') {
+                    goToMainMenu();
+                } else if (cmd === 'confirm') {
+                    handleCommand('confirm');
+                } else if (cmd === 'cancel') {
+                    handleCommand('cancel');
+                } else if (cmd === 'checking' || cmd === 'savings') {
+                    handleCommand(cmd);
+                } else if (!isNaN(parseInt(cmd,10))) {
+                    // amount shortcut
+                    handleCommand(cmd);
+                } else {
+                    // map text commands
+                    handleCommand(cmd);
+                }
+            }
+
+            // static button listeners
+            document.getElementById('startVoiceBtn').addEventListener('click', () => {
+                stopListening();
+                startListening();
+            });
+            document.getElementById('cancelBtn').addEventListener('click', () => {
+                handleCommand('cancel');
+            });
+            document.getElementById('repeatBtn').addEventListener('click', () => {
+                // respeak current state prompt
+                stopListening();
+                setState(currentState, { prompt: '' }); // will reuse default prompt
+            });
+            document.getElementById('resetBtn').addEventListener('click', () => {
+                accounts.checking = 1000;
+                accounts.savings = 5000;
+                authenticated = false;
+                pinBuffer = '';
+                context = {};
+                setState(STATE.AUTH);
+            });
+
+            // initial start
+            setState(STATE.AUTH);
+        })();
+    </script>
+</body>
+</html>
